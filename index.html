@@ -751,7 +751,8 @@ footer {
     </div>
 </div>
 
-<script>
+<script type="module">
+
 
 
 const triviaData = [
@@ -931,17 +932,43 @@ const triviaData = [
    2. LOCAL STORAGE SYSTEM
    ===================================================== */
 
-const PLAYER_KEY = "christmas_advent_players_v1";
+/* =====================================================
+   2. FIREBASE ONLINE DATABASE SYSTEM
+   ===================================================== */
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { getFirestore, doc, setDoc, deleteDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+const firebaseConfig = {
+    apiKey: "AIzaSyBIwzvueiKLM935HwdJmWLyjJE0eQ1x39c",
+    authDomain: "sk-advent-calendar.firebaseapp.com",
+    projectId: "sk-advent-calendar",
+    storageBucket: "sk-advent-calendar.firebasestorage.app",
+    messagingSenderId: "195993713667",
+    appId: "1:195993713667:web:6d5ac055a2375236872236",
+    measurementId: "G-M5HG067Q1X"
+};
+
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const PLAYERS_COL = "sk_advent_players";
+
 const CURRENT_KEY = "christmas_advent_current_player_v1";
 
-let players = JSON.parse(localStorage.getItem(PLAYER_KEY) || "{}");
+let players = {};
 let currentPlayer = null;
 let selectedDay = null;
 let wrongAttempts = 0;
 const MAX_WRONG_ATTEMPTS = 3;
 
-function saveData() {
-    localStorage.setItem(PLAYER_KEY, JSON.stringify(players));
+async function savePlayerToCloud(playerId) {
+    if (!playerId || !players[playerId]) return;
+    try {
+        await setDoc(doc(db, PLAYERS_COL, playerId), players[playerId]);
+    } catch (err) {
+        console.error("Firebase save error:", err);
+    }
 }
 
 function getPlayer() {
@@ -953,8 +980,7 @@ function getPlayer() {
    3. LOGIN SYSTEM
    ===================================================== */
 
-function login() {
-
+window.login = async function() {
     const name = document.getElementById("nameInput").value.trim();
 
     if (!name) {
@@ -963,19 +989,18 @@ function login() {
     }
 
     const playerId = name.toLowerCase();
-
     currentPlayer = playerId;
 
     if (!players[playerId]) {
-       players[playerId] = {
-    name: name,
-    score: 0,
-    completed: [],
-    failed: []
-};
+        players[playerId] = {
+            name: name,
+            score: 0,
+            completed: [],
+            failed: [],
+            attempts: {}
+        };
     }
 
-    // Preserve existing progress and add fields used by the lockout system.
     players[playerId].name = name;
     if (!Array.isArray(players[playerId].completed)) players[playerId].completed = [];
     if (!Array.isArray(players[playerId].failed)) players[playerId].failed = [];
@@ -983,45 +1008,58 @@ function login() {
     players[playerId].score = players[playerId].completed.length;
 
     localStorage.setItem(CURRENT_KEY, playerId);
-
-    saveData();
+    await savePlayerToCloud(playerId);
 
     document.getElementById("loginOverlay").classList.add("hidden");
-
     updateInterface();
-}
+};
 
 document.getElementById("nameInput").addEventListener("keydown", e => {
-    if (e.key === "Enter") login();
+    if (e.key === "Enter") window.login();
 });
 
 
 /* =====================================================
-   4. AUTOMATIC LOGIN ON REFRESH
+   4. REAL-TIME SYNC & AUTOMATIC LOGIN ON REFRESH
    ===================================================== */
 
 function initialize() {
-
     const savedPlayer = localStorage.getItem(CURRENT_KEY);
-
-    if (savedPlayer && players[savedPlayer]) {
-
+    if (savedPlayer) {
         currentPlayer = savedPlayer;
-
-        document.getElementById("loginOverlay").classList.add("hidden");
-
-        updateInterface();
-
-    } else {
-
-        document.getElementById("loginOverlay").classList.remove("hidden");
-
     }
+
+    // Real-time listener mula sa Firebase Firestore
+    onSnapshot(collection(db, PLAYERS_COL), (snapshot) => {
+        const updatedPlayers = {};
+        snapshot.forEach((docSnap) => {
+            updatedPlayers[docSnap.id] = docSnap.data();
+        });
+        players = updatedPlayers;
+
+        if (currentPlayer && players[currentPlayer]) {
+            document.getElementById("loginOverlay").classList.add("hidden");
+            updateInterface();
+        } else if (currentPlayer && !players[currentPlayer]) {
+            // Kapag na-delete ng admin ang player online
+            currentPlayer = null;
+            localStorage.removeItem(CURRENT_KEY);
+            document.getElementById("loginOverlay").classList.remove("hidden");
+            renderCalendar();
+            renderLeaderboard();
+        } else {
+            document.getElementById("loginOverlay").classList.remove("hidden");
+            renderLeaderboard();
+        }
+
+        if (!document.getElementById("adminDashboardOverlay").classList.contains("hidden")) {
+            renderAdminPlayers();
+        }
+    });
 
     createSnow();
     renderCalendar();
     renderLeaderboard();
-
 }
 
 initialize();
@@ -1032,15 +1070,11 @@ initialize();
    ===================================================== */
 
 function renderCalendar() {
-
     const calendar = document.getElementById("calendar");
-
     calendar.innerHTML = "";
 
     triviaData.forEach(item => {
-
         const door = document.createElement("button");
-
         door.className = "door";
         door.type = "button";
         door.dataset.day = item.day;
@@ -1048,45 +1082,31 @@ function renderCalendar() {
         const number = document.createElement("span");
         number.className = "door-number";
         number.textContent = item.day;
-
         door.appendChild(number);
 
-       if (currentPlayer) {
+        if (currentPlayer && players[currentPlayer]) {
+            const player = getPlayer();
 
-    const player = getPlayer();
-
-    if (player.completed.includes(item.day)) {
-
-        door.classList.add("correct");
-
-        const check = document.createElement("span");
-        check.className = "checkmark";
-        check.textContent = "✓";
-
-        door.appendChild(check);
-
-    } else if ((player.failed || []).includes(item.day) || Number((player.attempts || {})[item.day] || 0) >= MAX_WRONG_ATTEMPTS) {
-
-        door.style.background = "#54232b";
-        door.style.borderColor = "#ff7777";
-
-        const cross = document.createElement("span");
-        cross.className = "checkmark";
-        cross.textContent = "✕";
-        cross.style.background = "#a52635";
-
-        door.appendChild(cross);
-
-    }
-
-}
+            if ((player.completed || []).includes(item.day)) {
+                door.classList.add("correct");
+                const check = document.createElement("span");
+                check.className = "checkmark";
+                check.textContent = "✓";
+                door.appendChild(check);
+            } else if ((player.failed || []).includes(item.day) || Number((player.attempts || {})[item.day] || 0) >= MAX_WRONG_ATTEMPTS) {
+                door.style.background = "#54232b";
+                door.style.borderColor = "#ff7777";
+                const cross = document.createElement("span");
+                cross.className = "checkmark";
+                cross.textContent = "✕";
+                cross.style.background = "#a52635";
+                door.appendChild(cross);
+            }
+        }
 
         door.addEventListener("click", () => openQuestion(item.day));
-
         calendar.appendChild(door);
-
     });
-
 }
 
 
@@ -1095,11 +1115,9 @@ function renderCalendar() {
    ===================================================== */
 
 function openQuestion(day) {
-
-    if (!currentPlayer) return;
+    if (!currentPlayer || !players[currentPlayer]) return;
 
     selectedDay = day;
-
     const player = getPlayer();
     if (!Array.isArray(player.completed)) player.completed = [];
     if (!Array.isArray(player.failed)) player.failed = [];
@@ -1108,7 +1126,6 @@ function openQuestion(day) {
     const item = triviaData.find(q => q.day === day);
     if (!item) return;
 
-    // Restore the saved count; never reset attempts when reopening a day.
     wrongAttempts = Number(player.attempts[day] || 0);
     const alreadyCorrect = player.completed.includes(day);
     const alreadyFailed = player.failed.includes(day) || wrongAttempts >= MAX_WRONG_ATTEMPTS;
@@ -1116,11 +1133,10 @@ function openQuestion(day) {
 
     if (alreadyFailed && !player.failed.includes(day)) {
         player.failed.push(day);
-        saveData();
+        savePlayerToCloud(currentPlayer);
     }
 
     const image = document.getElementById("mysteryImage");
-
     image.onerror = null;
     image.classList.toggle("revealed", alreadyFinished);
     const fileName = item.imageUrl.split("/").pop();
@@ -1132,69 +1148,49 @@ function openQuestion(day) {
             image.src = imageCandidates[imageAttempt];
         } else {
             image.onerror = null;
-            image.src = "https://placehold.co/600x400/174a32/ffffff?text=Image+Not+Found";
+            image.src = "https://placehold.co";
         }
     };
     image.src = imageCandidates[0];
 
     document.getElementById("dayLabel").textContent = "DAY " + day;
-
     document.getElementById("questionText").textContent = item.question;
-
     document.getElementById("answerInput").value = "";
     document.getElementById("answerInput").disabled = alreadyFinished;
 
     const feedback = document.getElementById("feedback");
-
     const submit = document.getElementById("submitButton");
 
     if (alreadyFinished) {
-
-    image.classList.add("revealed");
-
-    if (alreadyCorrect) {
-        feedback.textContent = "✓ Already completed! Great job! 🎉";
-        feedback.className = "feedback success";
-        submit.textContent = "CORRECT ✓";
+        image.classList.add("revealed");
+        if (alreadyCorrect) {
+            feedback.textContent = "✓ Already completed! Great job! 🎉";
+            feedback.className = "feedback success";
+            submit.textContent = "CORRECT ✓";
+        } else {
+            feedback.textContent = "❌ Already used your attempt! Answer: " + item.keywords.join(" / ");
+            feedback.className = "feedback error";
+            submit.textContent = "ATTEMPT USED ✕";
+        }
+        submit.disabled = true;
+        submit.style.opacity = ".6";
+        document.getElementById("answerInput").disabled = true;
     } else {
-        feedback.textContent =
-            "❌ Already used your attempt! Answer: " +
-            item.keywords.join(" / ");
-
-        feedback.className = "feedback error";
-        submit.textContent = "ATTEMPT USED ✕";
-    }
-
-    submit.disabled = true;
-    submit.style.opacity = ".6";
-
-    document.getElementById("answerInput").disabled = true;
-
-} else {
-
         feedback.textContent = "";
         feedback.className = "feedback";
-
         submit.disabled = false;
         submit.textContent = "GOESLYANN";
         submit.style.opacity = "1";
-
     }
 
     document.getElementById("questionOverlay").classList.remove("hidden");
-
     setTimeout(() => {
-
-        if (!alreadyFinished) {
-            document.getElementById("answerInput").focus();
-        }
-
+        if (!alreadyFinished) document.getElementById("answerInput").focus();
     }, 150);
-
 }
 
 document.getElementById("answerInput").addEventListener("keydown", e => {
-    if (e.key === "Enter") checkAnswer();
+    if (e.key === "Enter") window.checkAnswer();
 });
 
 
@@ -1202,7 +1198,7 @@ document.getElementById("answerInput").addEventListener("keydown", e => {
    7. SMART KEYWORD CHECKER
    ===================================================== */
 
-function checkAnswer() {
+window.checkAnswer = async function() {
     if (!currentPlayer || selectedDay === null) return;
 
     const item = triviaData.find(q => q.day === selectedDay);
@@ -1213,394 +1209,245 @@ function checkAnswer() {
     if (!Array.isArray(player.failed)) player.failed = [];
     if (!player.attempts || typeof player.attempts !== "object") player.attempts = {};
 
-    // A completed or failed day is permanently locked for this player.
     if (player.completed.includes(selectedDay) || player.failed.includes(selectedDay)) return;
 
     wrongAttempts = Number(player.attempts[selectedDay] || 0);
     if (wrongAttempts >= MAX_WRONG_ATTEMPTS) {
         if (!player.failed.includes(selectedDay)) player.failed.push(selectedDay);
-        saveData();
+        await savePlayerToCloud(currentPlayer);
         openQuestion(selectedDay);
         updateInterface();
         return;
-    }
-
-    const answer = document.getElementById("answerInput").value
-        .toLowerCase().normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-z0-9\s]/g, " ")
-        .replace(/\s+/g, " ").trim();
-
-    if (!answer) {
-        showFeedback("Please type your answer first! 🎄", "error");
-        return;
-    }
-
-    const matched = item.keywords.some(keyword => {
-        const normalizedKeyword = keyword.toLowerCase().normalize("NFD")
-            .replace(/[\u0300-\u036f]/g, "")
-            .replace(/[^a-z0-9\s]/g, " ")
-            .replace(/\s+/g, " ").trim();
-        if (!normalizedKeyword) return false;
-        const escaped = normalizedKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        return new RegExp("(^|\\s)" + escaped + "(?=\\s|$)").test(answer);
-    });
-
-    const submit = document.getElementById("submitButton");
-    const answerInput = document.getElementById("answerInput");
-
-    if (matched) {
-        if (!player.completed.includes(selectedDay)) player.completed.push(selectedDay);
-        player.failed = player.failed.filter(day => day !== selectedDay);
-        player.score = player.completed.length;
-        saveData();
-
-        document.getElementById("mysteryImage").classList.add("revealed");
-        showFeedback("🎉 GALING NI BES! You got 1 point! 🎄", "success");
-        answerInput.disabled = true;
-        submit.disabled = true;
-        submit.textContent = "CORRECT ✓";
-        submit.style.opacity = ".6";
-        updateInterface();
-        createConfetti();
-    } else {
-        wrongAttempts++;
-        player.attempts[selectedDay] = wrongAttempts;
-
-        if (wrongAttempts >= MAX_WRONG_ATTEMPTS) {
-            if (!player.failed.includes(selectedDay)) player.failed.push(selectedDay);
-            saveData();
-
-            document.getElementById("mysteryImage").classList.add("revealed");
-            showFeedback("❌ 3 ANYLYN KA MI! Correct answer: " + item.keywords.join(" / "), "error");
-            answerInput.disabled = true;
-            submit.disabled = true;
-            submit.textContent = "ATTEMPT USED ✕";
-            submit.style.opacity = ".6";
-            updateInterface();
-        } else {
-            saveData();
-            showFeedback("❌ ANY ANY KA BESY! " + (MAX_WRONG_ATTEMPTS - wrongAttempts) + " attempt(s) left!", "error");
-        }
-    }
 }
-
+const answer = document.getElementById("answerInput").value
+.toLowerCase().normalize("NFD")
+.replace(/[\u0300-\u036f]/g, "")
+.replace(/[^a-z0-9\s]/g, " ")
+.replace(/\s+/g, " ").trim();
+if (!answer) {
+showFeedback("Please type your answer first! 🎄", "error");
+return;
+}
+const matched = item.keywords.some(keyword => {
+const normalizedKeyword = keyword.toLowerCase().normalize("NFD")
+.replace(/[\u0300-\u036f]/g, "")
+.replace(/[^a-z0-9\s]/g, " ")
+.replace(/\s+/g, " ").trim();
+if (!normalizedKeyword) return false;
+const escaped = normalizedKeyword.replace(/[.*+?^${}()|[]\]/g, "$&");
+return new RegExp("(^|\s)" + escaped + "(?=\s|$)").test(answer);
+});
+const submit = document.getElementById("submitButton");
+const answerInput = document.getElementById("answerInput");
+if (matched) {
+if (!player.completed.includes(selectedDay)) player.completed.push(selectedDay);
+player.failed = player.failed.filter(day => day !== selectedDay);
+player.score = player.completed.length;
+await savePlayerToCloud(currentPlayer);
+document.getElementById("mysteryImage").classList.add("revealed");
+showFeedback("🎉 GALING NI BES! You got 1 point! 🎄", "success");
+answerInput.disabled = true;
+submit.disabled = true;
+submit.textContent = "CORRECT ✓";
+submit.style.opacity = ".6";
+updateInterface();
+createConfetti();
+} else {
+wrongAttempts++;
+player.attempts[selectedDay] = wrongAttempts;
+if (wrongAttempts >= MAX_WRONG_ATTEMPTS) {
+if (!player.failed.includes(selectedDay)) player.failed.push(selectedDay);
+await savePlayerToCloud(currentPlayer);
+document.getElementById("mysteryImage").classList.add("revealed");
+showFeedback("❌ 3 ANYLYN KA MI! Correct answer: " + item.keywords.join(" / "), "error");
+answerInput.disabled = true;
+submit.disabled = true;
+submit.textContent = "ATTEMPT USED ✕";
+submit.style.opacity = ".6";
+updateInterface();
+} else {
+await savePlayerToCloud(currentPlayer);
+showFeedback("❌ ANY ANY KA BESY! " + (MAX_WRONG_ATTEMPTS - wrongAttempts) + " attempt(s) left!", "error");
+}
+}
+};
 function showFeedback(message, type) {
-
-    const feedback = document.getElementById("feedback");
-
-    feedback.textContent = message;
-    feedback.className = "feedback " + type;
-
+const feedback = document.getElementById("feedback");
+feedback.textContent = message;
+feedback.className = "feedback " + type;
 }
-
-
 /* =====================================================
-   8. CLOSE QUESTION
-   ===================================================== */
-
-function closeQuestion() {
-
-    document.getElementById("questionOverlay").classList.add("hidden");
-
-    selectedDay = null;
-
-    renderCalendar();
-
-}
-
-
+8. CLOSE QUESTION
+===================================================== */
+window.closeQuestion = function() {
+document.getElementById("questionOverlay").classList.add("hidden");
+selectedDay = null;
+renderCalendar();
+};
 /* =====================================================
-   9. UPDATE SCORE AND PROGRESS
-   ===================================================== */
-
+9. UPDATE SCORE AND PROGRESS
+===================================================== */
 function updateInterface() {
-
-    if (!currentPlayer) return;
-
-    const player = getPlayer();
-
-    document.getElementById("playerName").textContent = player.name;
-
-    document.getElementById("score").textContent = player.score;
-
-    document.getElementById("progressCount").textContent =
-        player.completed.length + " / 24 completed";
-
-    const percentage = (player.completed.length / 24) * 100;
-
-    document.getElementById("progressFill").style.width =
-        percentage + "%";
-
-    renderCalendar();
-    renderLeaderboard();
-
+if (!currentPlayer || !players[currentPlayer]) return;
+const player = getPlayer();
+document.getElementById("playerName").textContent = player.name;
+document.getElementById("score").textContent = player.score;
+document.getElementById("progressCount").textContent = (player.completed || []).length + " / 24 completed";
+const percentage = ((player.completed || []).length / 24) * 100;
+document.getElementById("progressFill").style.width = percentage + "%";
+renderCalendar();
+renderLeaderboard();
 }
-
-
 /* =====================================================
-   10. LEADERBOARD
-   ===================================================== */
-
+10. ONLINE LEADERBOARD
+===================================================== */
 function renderLeaderboard() {
-
-    const leaderboard = document.getElementById("leaderboardList");
-
-    leaderboard.innerHTML = "";
-
-    const allPlayers = Object.values(players);
-
-    allPlayers.sort((a, b) => {
-
-        if (b.score !== a.score) {
-            return b.score - a.score;
-        }
-
-        return a.name.localeCompare(b.name);
-
-    });
-
-    if (allPlayers.length === 0) {
-
-        leaderboard.innerHTML =
-            '<div class="empty">No players yet. Be the first to play! 🎅</div>';
-
-        return;
-    }
-
-    allPlayers.forEach((player, index) => {
-
-        const row = document.createElement("div");
-
-        row.className = "leader-row";
-
-        if (
-            currentPlayer &&
-            player.name.toLowerCase() === currentPlayer
-        ) {
-            row.classList.add("me");
-        }
-
-        const rank = document.createElement("span");
-        rank.className = "rank";
-
-        if (index === 0) rank.textContent = "🥇";
-        else if (index === 1) rank.textContent = "🥈";
-        else if (index === 2) rank.textContent = "🥉";
-        else rank.textContent = "#" + (index + 1);
-
-        const name = document.createElement("span");
-        name.className = "leader-name";
-
-        name.textContent = player.name +
-            (currentPlayer === player.name.toLowerCase() ? " (You)" : "");
-
-        const score = document.createElement("span");
-        score.className = "leader-score";
-
-        score.textContent = (player.score || 0) + " / 24";
-
-        row.appendChild(rank);
-        row.appendChild(name);
-        row.appendChild(score);
-
-        leaderboard.appendChild(row);
-
-    });
-
+const leaderboard = document.getElementById("leaderboardList");
+leaderboard.innerHTML = "";
+const allPlayers = Object.values(players);
+allPlayers.sort((a, b) => {
+if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+return (a.name || "").localeCompare(b.name || "");
+});
+if (allPlayers.length === 0) {
+leaderboard.innerHTML = 'No players yet. Be the first to play! 🎅';
+return;
 }
-
-
+allPlayers.forEach((player, index) => {
+const row = document.createElement("div");
+row.className = "leader-row";
+if (currentPlayer && (player.name || "").toLowerCase() === currentPlayer) {
+row.classList.add("me");
+}
+const rank = document.createElement("span");
+rank.className = "rank";
+if (index === 0) rank.textContent = "🥇";
+else if (index === 1) rank.textContent = "🥈";
+else if (index === 2) rank.textContent = "🥉";
+else rank.textContent = "#" + (index + 1);
+const name = document.createElement("span");
+name.className = "leader-name";
+name.textContent = player.name + (currentPlayer === (player.name || "").toLowerCase() ? " (You)" : "");
+const score = document.createElement("span");
+score.className = "leader-score";
+score.textContent = (player.score || 0) + " / 24";
+row.appendChild(rank);
+row.appendChild(name);
+row.appendChild(score);
+leaderboard.appendChild(row);
+});
+}
 /* =====================================================
-   11. SNOWFLAKE ANIMATION
-   ===================================================== */
-
+11. SNOWFLAKE ANIMATION
+===================================================== */
 function createSnow() {
-
-    const container = document.getElementById("snow-container");
-
-    const symbols = ["❄", "❅", "❆", "•"];
-
-    for (let i = 0; i < 35; i++) {
-
-        const snow = document.createElement("div");
-
-        snow.className = "snowflake";
-
-        snow.textContent = symbols[
-            Math.floor(Math.random() * symbols.length)
-        ];
-
-        snow.style.left = Math.random() * 100 + "vw";
-
-        snow.style.fontSize = (Math.random() * 13 + 9) + "px";
-
-        snow.style.animationDuration =
-            (Math.random() * 9 + 7) + "s";
-
-        snow.style.animationDelay =
-            (Math.random() * 10) + "s";
-
-        container.appendChild(snow);
-
-    }
-
+const container = document.getElementById("snow-container");
+const symbols = ["❄", "❅", "❆", "•"];
+for (let i = 0; i < 35; i++) {
+const snow = document.createElement("div");
+snow.className = "snowflake";
+snow.textContent = symbols[Math.floor(Math.random() * symbols.length)];
+snow.style.left = Math.random() * 100 + "vw";
+snow.style.fontSize = (Math.random() * 13 + 9) + "px";
+snow.style.animationDuration = (Math.random() * 9 + 7) + "s";
+snow.style.animationDelay = (Math.random() * 10) + "s";
+container.appendChild(snow);
 }
-
-
+}
 /* =====================================================
-   12. CONFETTI CELEBRATION
-   ===================================================== */
-
+12. CONFETTI CELEBRATION
+===================================================== */
 function createConfetti() {
-
-    const colors = [
-        "#e9bd65",
-        "#ffffff",
-        "#d83242",
-        "#3dbb78",
-        "#f6df9c"
-    ];
-
-    for (let i = 0; i < 65; i++) {
-
-        const piece = document.createElement("div");
-
-        piece.className = "confetti";
-
-        piece.style.left = Math.random() * 100 + "vw";
-
-        piece.style.top = "-15px";
-
-        piece.style.background =
-            colors[Math.floor(Math.random() * colors.length)];
-
-        piece.style.setProperty(
-            "--x",
-            (Math.random() * 300 - 150) + "px"
-        );
-
-        piece.style.animationDelay =
-            Math.random() * .5 + "s";
-
-        document.body.appendChild(piece);
-
-        setTimeout(() => piece.remove(), 2500);
-
-    }
-
+const colors = ["#e9bd65", "#ffffff", "#d83242", "#3dbb78", "#f6df9c"];
+for (let i = 0; i < 65; i++) {
+const piece = document.createElement("div");
+piece.className = "confetti";
+piece.style.left = Math.random() * 100 + "vw";
+piece.style.top = "-15px";
+piece.style.background = colors[Math.floor(Math.random() * colors.length)];
+piece.style.setProperty("--x", (Math.random() * 300 - 150) + "px");
+piece.style.animationDelay = Math.random() * .5 + "s";
+document.body.appendChild(piece);
+setTimeout(() => piece.remove(), 2500);
 }
-
-</script>
-
-<script>
+}
 /* =====================================================
-   LOCAL ADMIN ACCESS (Ctrl + Shift + A)
-   ===================================================== */
-
-// Change this PIN before sharing the website.
+13. CLOUD ADMIN ACCESS (Ctrl + Shift + A)
+===================================================== */
 const LOCAL_ADMIN_PIN = "0702";
-
-// Secret shortcut: no admin button or PIN prompt is visible to players.
 document.addEventListener("keydown", function (event) {
-    const target = event.target;
-    const typing = target && (
-        target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable
-    );
-
-    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "a" && !typing) {
-        event.preventDefault();
-        openAdminPinPopup();
-    }
+const target = event.target;
+const typing = target && (
+target.tagName === "INPUT" ||
+target.tagName === "TEXTAREA" ||
+target.isContentEditable
+);
+if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "a" && !typing) {
+event.preventDefault();
+openAdminPinPopup();
+}
 });
-
 function openAdminPinPopup() {
-    document.getElementById("adminPinInput").value = "";
-    document.getElementById("adminPinMessage").textContent = "";
-    document.getElementById("adminPinOverlay").classList.remove("hidden");
-    setTimeout(() => document.getElementById("adminPinInput").focus(), 50);
+document.getElementById("adminPinInput").value = "";
+document.getElementById("adminPinMessage").textContent = "";
+document.getElementById("adminPinOverlay").classList.remove("hidden");
+setTimeout(() => document.getElementById("adminPinInput").focus(), 50);
 }
-
-function verifyAdminPin() {
-    const entered = document.getElementById("adminPinInput").value;
-    if (entered !== LOCAL_ADMIN_PIN) {
-        document.getElementById("adminPinMessage").textContent = "Incorrect PIN. Please try again.";
-        document.getElementById("adminPinInput").select();
-        return;
-    }
-
-    document.getElementById("adminPinOverlay").classList.add("hidden");
-    renderAdminPlayers();
-    document.getElementById("adminDashboardOverlay").classList.remove("hidden");
+window.verifyAdminPin = function() {
+const entered = document.getElementById("adminPinInput").value;
+if (entered !== LOCAL_ADMIN_PIN) {
+document.getElementById("adminPinMessage").textContent = "Incorrect PIN. Please try again.";
+document.getElementById("adminPinInput").select();
+return;
 }
-
+document.getElementById("adminPinOverlay").classList.add("hidden");
+renderAdminPlayers();
+document.getElementById("adminDashboardOverlay").classList.remove("hidden");
+};
 document.getElementById("adminPinInput").addEventListener("keydown", function (event) {
-    if (event.key === "Enter") verifyAdminPin();
+if (event.key === "Enter") window.verifyAdminPin();
 });
-
-function closeAdminPopups() {
-    document.getElementById("adminPinOverlay").classList.add("hidden");
-    document.getElementById("adminDashboardOverlay").classList.add("hidden");
-}
-
+window.closeAdminPopups = function() {
+document.getElementById("adminPinOverlay").classList.add("hidden");
+document.getElementById("adminDashboardOverlay").classList.add("hidden");
+};
 function renderAdminPlayers() {
-    const list = document.getElementById("adminPlayerList");
-    list.innerHTML = "";
-    const entries = Object.entries(players);
-
-    if (!entries.length) {
-        list.innerHTML = '<div class="admin-empty">No saved players yet.</div>';
-        return;
+const list = document.getElementById("adminPlayerList");
+list.innerHTML = "";
+const entries = Object.entries(players);
+if (!entries.length) {
+list.innerHTML = 'No saved players yet.';
+return;
+}
+entries.sort((a, b) => (a[1].name || "").localeCompare(b[1].name || ""));
+entries.forEach(([id, player]) => {
+const row = document.createElement("div");
+row.className = "admin-player-row";
+const label = document.createElement("span");
+label.textContent = ${player.name || id} — ${player.score || 0}/24;
+const remove = document.createElement("button");
+remove.className = "admin-delete";
+remove.textContent = "DELETE";
+remove.onclick = () => deleteCloudPlayer(id);
+row.appendChild(label);
+row.appendChild(remove);
+list.appendChild(row);
+});
+}
+async function deleteCloudPlayer(playerId) {
+const player = players[playerId];
+if (!player) return;
+if (!confirm(Delete ${player.name || playerId} from the online leaderboard?)) return;
+await deleteDoc(doc(db, PLAYERS_COL, playerId));
+}
+window.resetLocalLeaderboard = async function() {
+if (!confirm("Delete ALL online players and scores? This cannot be undone.")) return;
+const ids = Object.keys(players);
+for (const id of ids) {
+await deleteDoc(doc(db, PLAYERS_COL, id));
+}
     }
-
-    entries.sort((a, b) => (a[1].name || "").localeCompare(b[1].name || ""));
-    entries.forEach(([id, player]) => {
-        const row = document.createElement("div");
-        row.className = "admin-player-row";
-        const label = document.createElement("span");
-        label.textContent = `${player.name || id} — ${player.score || 0}/24`;
-        const remove = document.createElement("button");
-        remove.className = "admin-delete";
-        remove.textContent = "DELETE";
-        remove.onclick = () => deleteLocalPlayer(id);
-        row.appendChild(label);
-        row.appendChild(remove);
-        list.appendChild(row);
-    });
-}
-
-function deleteLocalPlayer(playerId) {
-    const player = players[playerId];
-    if (!player) return;
-    if (!confirm(`Delete ${player.name || playerId} from the leaderboard?`)) return;
-
-    delete players[playerId];
-    if (currentPlayer === playerId) {
-        currentPlayer = null;
-        localStorage.removeItem(CURRENT_KEY);
-        document.getElementById("loginOverlay").classList.remove("hidden");
-    }
-    saveData();
-    updateInterface();
-    renderCalendar();
-    renderLeaderboard();
-    renderAdminPlayers();
-}
-
-function resetLocalLeaderboard() {
-    if (!confirm("Delete ALL saved players and scores on this browser? This cannot be undone.")) return;
-    players = {};
-    currentPlayer = null;
-    localStorage.removeItem(CURRENT_KEY);
-    saveData();
-    document.getElementById("loginOverlay").classList.remove("hidden");
-    updateInterface();
-    renderAdminPlayers();
-}
-
+};
 </script>
-
 </body>
 </html>
